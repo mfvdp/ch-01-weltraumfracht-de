@@ -1032,6 +1032,21 @@ function gibNotfallTreibstoff(): boolean {
     return false
 }
 
+// Ausweg aus einer Sackgasse: keine Welt erreichbar, nichts zu verkaufen und zu wenig Credits für Treibstoff und
+// Antrieb. Dann repariert die Station den Antrieb und gibt Treibstoff für einen Sprung.
+function hilfGestrandetemSchiff(): boolean {
+    for (let i = 0; i < ANZAHL_WELTEN; i++) if (istWeltErreichbar(i)) return false
+    for (let i = 0; i < ANZAHL_WAREN; i++) if (fracht[i] > 0) return false
+    if (schwarzmarktVerfuegbar())
+        for (let i = 0; i < ANZAHL_RARITAETEN; i++) if (raritaeten[i] > 0) return false
+    let antriebKaputt = maxSprungKosten() < 2
+    let preis = Math.max(0, 2 - treibstoff) * werftKosten(0) + (antriebKaputt ? werftKosten(1) : 0)
+    if (credits >= preis) return false
+    if (antriebKaputt) modulSchaden[Schiffsmodul.Antrieb] = 0
+    treibstoff = Math.max(treibstoff, 2)
+    return true
+}
+
 function entscheideMissionImDock(): number {
     if (missionsArt == MissionsArt.Keine) return 0
     if (spieltag > missionsFrist) {

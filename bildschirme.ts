@@ -1226,7 +1226,7 @@ function zeichneOptionenSeite(): void {
         if (nummer >= 8) break
         let y = 17 + zeile * 12
         if (nummer == statusCursor) zeichneAuswahl(y, 10)
-        let eingeschaltet = nummer != 7 || manuellerSpielstandVorhanden()
+        let eingeschaltet = nummer == 6 ? hatSpielstand : nummer != 7 || manuellerSpielstandVorhanden()
         druckeSpielText(kuerzeText(optionText(nummer), 25), 6, y, eingeschaltet ? FARBE_TEXT : FARBE_GEDIMMT)
     }
     druckeSpielText(Texte.t(411), 6, 99, FARBE_GEDIMMT)
@@ -1328,7 +1328,8 @@ function aendereHandelsMenge(aenderung: number): void {
     let stueckPreis = istSchwarzmarkt ? schwarzmarktKaufPreis(menueStelle) : kaufPreis(menueStelle)
     let verfuegbar = istSchwarzmarkt ? 6 : marktVorrat[menueStelle]
     let maxKauf = Math.min(verfuegbar, frachtKapazitaet() - frachtEinheiten())
-    maxKauf = Math.min(maxKauf, Math.idiv(credits, stueckPreis))
+    // Nie unter 0: Mit beschädigtem Frachtraum kann das Schiff voller sein als erlaubt; verkaufen geht dann trotzdem.
+    maxKauf = Math.max(0, Math.min(maxKauf, Math.idiv(credits, stueckPreis)))
     let minVerkauf = 0 - fracht[menueStelle]
     handelsMenge = Math.clamp(minVerkauf, maxKauf, handelsMenge + aenderung)
 }
@@ -1804,6 +1805,7 @@ function bearbeiteA(): void {
             else if (statusCursor == 3) wechsleIntroModus(1)
             else if (statusCursor == 4) wechsleKlangraste(1)
             else if (statusCursor == 5) wechsleEffektDichte(1)
+            else if (statusCursor == 6 && !hatSpielstand) klangFehler()
             else if (statusCursor == 6) {
                 schreibeManuellenSpielstand()
                 zeigeMeldung(Texte.t(470), WELT_NAMEN[aktuelleWelt] + Texte.t(471) + spieltag,

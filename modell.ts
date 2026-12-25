@@ -821,6 +821,10 @@ function leereMission(): void {
 }
 
 function setzeSzene(naechste: Szene): void {
+    if (naechste == Szene.Hangar && hilfGestrandetemSchiff()) {
+        zeigeMeldung(Texte.t(508), Texte.t(605), "", Szene.Hangar)
+        return
+    }
     aktiveSzene = naechste
     menueStelle = 0
     ersteSichtbareZeile = 0

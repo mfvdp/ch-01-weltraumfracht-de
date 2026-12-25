@@ -19,6 +19,14 @@ const SPIELSTAND_MAX_ZAEHLER = 9999999
 const SPIELSTAND_MAX_PUNKTE = 999999999
 const SPIELSTAND_MAX_FOLGE = 2000000000
 const SPIELSTAND_MAX_STARTWERT = 32748
+// Die Konsole hält das Spiel an, wenn der Speicher für Spielstände zu oft aufgeräumt werden muss (öfter als etwa einmal
+// in zehn Sekunden). Darum werden höchstens drei automatische Spielstände direkt nacheinander geschrieben, danach einer
+// alle SPEICHER_ABSTAND_MS. Der neueste wartet so lange in wartenderSpielstand.
+const SPEICHER_ABSTAND_MS = 4000
+let naechstesSpeichernAb = 0 - 2 * SPEICHER_ABSTAND_MS
+let wartenderSpielstand: number[] = null
+// Gibt es einen gültigen Spielstand von Hand? -1 = noch nicht nachgesehen.
+let manuellerSpielstandStatus = -1
 
 function spielstandPruefsummeLaenge(werte: number[], laenge: number): number {
     let ergebnis = 19
@@ -135,8 +143,19 @@ function haengeSpielstandListenAn(werte: number[]): void {
     for (let i = 0; i < ANZAHL_WAREN; i++) werte.push(marktVorrat[i])
 }
 
+// Obergrenzen des Spielstands, damit auch ein sehr langes Spiel ladbar bleibt.
+function begrenzeSpielstandZahlen(): void {
+    spieltag = Math.min(SPIELSTAND_MAX_ZAEHLER, spieltag)
+    credits = Math.min(SPIELSTAND_MAX_ZAEHLER, credits)
+    handelsGewinn = Math.min(SPIELSTAND_MAX_PUNKTE, handelsGewinn)
+    siegeGesamt = Math.min(SPIELSTAND_MAX_ZAEHLER, siegeGesamt)
+    erfuellteMissionen = Math.min(SPIELSTAND_MAX_ZAEHLER, erfuellteMissionen)
+    gescheiterteMissionen = Math.min(SPIELSTAND_MAX_ZAEHLER, gescheiterteMissionen)
+}
+
 function packeSpielstand(): number[] {
     stelleV3ZustandSicher()
+    begrenzeSpielstandZahlen()
     let werte: number[] = []
     werte.push(SPIELSTAND_KENNZAHL)
     werte.push(SPIELSTAND_VERSION)
@@ -354,20 +373,41 @@ function neuesterGueltigerSpielstand(a: number[], b: number[]): number[] {
 }
 
 function schreibeSpielstand(): void {
-    spielstandFolge++
-    let werte = packeSpielstand()
-    if (spielstandFolge % 2 == 0) settings.writeNumberArray(SPIELSTAND_SCHLUESSEL_A, werte)
-    else settings.writeNumberArray(SPIELSTAND_SCHLUESSEL_B, werte)
+    // Ein neuerer Spielstand ersetzt den wartenden und behält dessen Nummer. So wechseln sich beide Plätze weiter ab.
+    if (!wartenderSpielstand) spielstandFolge++
+    wartenderSpielstand = packeSpielstand()
     hatSpielstand = true
+    aktualisiereSpeichern()
 }
 
+// Läuft in jedem Spielschritt: schreibt den wartenden Spielstand, sobald der nächste erlaubt ist.
+function aktualisiereSpeichern(): void {
+    if (wartenderSpielstand && control.millis() >= naechstesSpeichernAb) schreibeWartendenSpielstand()
+}
+
+function schreibeWartendenSpielstand(): void {
+    if (!wartenderSpielstand) return
+    settings.writeNumberArray(wartenderSpielstand[2] % 2 == 0 ? SPIELSTAND_SCHLUESSEL_A : SPIELSTAND_SCHLUESSEL_B, wartenderSpielstand)
+    wartenderSpielstand = null
+    merkeSpeicherZeit()
+}
+
+function merkeSpeicherZeit(): void {
+    naechstesSpeichernAb = Math.max(naechstesSpeichernAb, control.millis() - 2 * SPEICHER_ABSTAND_MS) + SPEICHER_ABSTAND_MS
+}
+
+// Die Menüs fragen in jedem Bild. Darum wird die Antwort gemerkt und der Spielstand nur einmal gelesen.
 function manuellerSpielstandVorhanden(): boolean {
-    return istSpielstandGueltig(liesSpeicherListe(SPIELSTAND_SCHLUESSEL_MANUELL))
+    if (manuellerSpielstandStatus < 0) manuellerSpielstandStatus = istSpielstandGueltig(liesSpeicherListe(SPIELSTAND_SCHLUESSEL_MANUELL)) ? 1 : 0
+    return manuellerSpielstandStatus == 1
 }
 
 function schreibeManuellenSpielstand(): void {
+    schreibeWartendenSpielstand()
     spielstandFolge++
     settings.writeNumberArray(SPIELSTAND_SCHLUESSEL_MANUELL, packeSpielstand())
+    merkeSpeicherZeit()
+    manuellerSpielstandStatus = -1
     hatSpielstand = true
 }
 
@@ -383,6 +423,7 @@ function ladeManuellenSpielstand(): boolean {
 }
 
 function loescheManuellenSpielstand(): void {
+    manuellerSpielstandStatus = 0
     if (settings.exists(SPIELSTAND_SCHLUESSEL_MANUELL)) settings.remove(SPIELSTAND_SCHLUESSEL_MANUELL)
 }
 
@@ -554,13 +595,26 @@ function entpackeSpielstand(werte: number[]): void {
     leereGeplanteRoute()
 }
 
+// Werte eines leeren Schiffs, für die Statusseiten vor dem ersten Spiel.
+function leereSchiffsdaten(): void {
+    fracht = fuelleZahlenListe(ANZAHL_WAREN, 0)
+    frachtKosten = fuelleZahlenListe(ANZAHL_WAREN, 0)
+    ausbauten = fuelleZahlenListe(ANZAHL_AUSBAUTEN, 0)
+    marktVorrat = fuelleZahlenListe(ANZAHL_WAREN, 0)
+    stelleV3ZustandSicher()
+    treibstoff = maxTreibstoff()
+    rumpf = maxRumpf()
+}
+
 function ladeSpiel(): boolean {
+    schreibeWartendenSpielstand()
     let gewaehlt =
         neuesterGueltigerSpielstand(
         liesSpeicherListe(SPIELSTAND_SCHLUESSEL_A), liesSpeicherListe(SPIELSTAND_SCHLUESSEL_B))
     if (!gewaehlt) {
         hatSpielstand = false
         spielstandDefekt = settings.exists(SPIELSTAND_SCHLUESSEL_A) || settings.exists(SPIELSTAND_SCHLUESSEL_B)
+        leereSchiffsdaten()
         return false
     }
     let uebertragung = gewaehlt[1] != SPIELSTAND_VERSION
@@ -572,6 +626,7 @@ function ladeSpiel(): boolean {
 }
 
 function loescheSpielstand(): void {
+    wartenderSpielstand = null
     if (settings.exists(SPIELSTAND_SCHLUESSEL_A)) settings.remove(SPIELSTAND_SCHLUESSEL_A)
     if (settings.exists(SPIELSTAND_SCHLUESSEL_B)) settings.remove(SPIELSTAND_SCHLUESSEL_B)
     loescheManuellenSpielstand()

@@ -28,25 +28,78 @@ let klanglandschaftSzene = -1
 let klanglandschaftPhase = -1
 let klanglandschaftWelt = -1
 let naechsterAtmosphaerenKlangMs = 0
-let klangWiedergabeNr = 0
 let klangraste = STANDARD_KLANGRASTE
 let effektDichte = STANDARD_EFFEKT_DICHTE
-let aktiveKlangMuster = 0
 let naechsterBestaetigungsKlangMs = 0
 let naechsterSchildBruchKlangMs = 0
 let naechsterAlarmKlangMs = 0
 
-// Stoppt jeden laufenden Klang des Mischers: der native Aufruf in music.stopAllSounds(). Das Spiel startet nie
-// Melody-Objekte, Songs oder Endlos-Wiedergaben, darum hatte der Rest von stopAllSounds nichts zu stoppen; die
-// Intro-Melodie stoppt über introMelodieWiedergabeNr.
+// Klänge, die der Mixer bekommen hat und die vielleicht noch laufen, mit der Zeit (control.millis()), zu der jeder
+// vorbei ist; dazu die Endzeiten der laufenden Klangmuster.
+const laufendeKlaenge: Buffer[] = []
+const laufendeKlangEnden: number[] = []
+const musterEnden: number[] = []
+let letzterBremsLauf = 0
+
+// Hält den ganzen Mixer an. Nur die Notbremse in klangAnMixer darf das (und schalteKlaengeStumm im Simulator): Direkt
+// danach hat der Mixer nichts zu spielen und gibt der Tonausgabe einen leeren Block. Dann kann die Tonausgabe bis zum
+// nächsten Neustart stehen bleiben, jeder weitere Klang bleibt im Speicher, und wenn der voll ist, stürzt das Spiel ab.
 //% shim=music::stopPlaying
 function mischerStopp(): void { }
 
+// Speicherbericht der Konsole: Zahl der Aufräumläufe (Byte 0), Größe (Byte 8) und freie Bytes (Byte 12) des Speichers.
+// Im Simulator gibt es keinen Bericht (null).
+//% shim=pxt::getGCStats
+function speicherBericht(): Buffer { return null }
+
+// Gibt dem Mixer einen Klang; er beginnt nach „wartezeit“ Millisekunden. Der Mixer liest den Klang, während er läuft,
+// und schalteKlaengeStumm() schreibt hinein; darum braucht jeder Klang einen eigenen neuen Puffer. Notbremse: Ist
+// weniger als 1/8 des Speichers frei, werden alle alten Klänge weggeworfen (höchstens einmal je
+// Aufräumlauf des Speichers).
+function klangAnMixer(wartezeit: number, klang: Buffer): void {
+    let jetzt = control.millis()
+    for (let i = laufendeKlaenge.length - 1; i >= 0; i--) {
+        if (laufendeKlangEnden[i] <= jetzt) {
+            laufendeKlaenge.removeAt(i)
+            laufendeKlangEnden.removeAt(i)
+        }
+    }
+    let bericht = speicherBericht()
+    if (bericht && bericht.getNumber(NumberFormat.UInt32LE, 12) * 8 <
+        bericht.getNumber(NumberFormat.UInt32LE, 8)) {
+        let aufraeumLauf = bericht.getNumber(NumberFormat.UInt32LE, 0)
+        if (aufraeumLauf != letzterBremsLauf) {
+            letzterBremsLauf = aufraeumLauf
+            mischerStopp()
+        }
+    }
+    let ende = jetzt + Math.max(0, wartezeit) + 50
+    for (let versatz = 0; versatz < klang.length; versatz += 12)
+        ende += klang.getNumber(NumberFormat.UInt16LE, versatz + 4)
+    laufendeKlaenge.push(klang)
+    laufendeKlangEnden.push(ende)
+    music.playInstructions(wartezeit, klang)
+}
+
+// Macht jeden laufenden und jeden wartenden Klang still, ohne den Mixer anzuhalten: Welle 0 ist Stille, und mit 1 ms
+// Länge sind die weiteren Schritte sofort vorbei. Der Simulator spielt eine Kopie des Klangs; dort (kein
+// Speicherbericht) wird der Mixer angehalten.
+function schalteKlaengeStumm(): void {
+    if (!speicherBericht()) mischerStopp()
+    while (laufendeKlaenge.length > 0) {
+        let klang = laufendeKlaenge.pop()
+        laufendeKlangEnden.pop()
+        for (let versatz = 0; versatz < klang.length; versatz += 12) {
+            klang.setNumber(NumberFormat.UInt8LE, versatz, 0)
+            klang.setNumber(NumberFormat.UInt16LE, versatz + 4, 1)
+        }
+    }
+}
+
 function stoppeKlaenge(): void {
-    klangWiedergabeNr++
-    aktiveKlangMuster = 0
     introMelodieWiedergabeNr++
-    mischerStopp()
+    while (musterEnden.length > 0) musterEnden.pop()
+    schalteKlaengeStumm()
 }
 
 function klangrasteFuerLautstaerke(lautstaerke: number): number {
@@ -119,34 +172,48 @@ function hoerbareFrequenz(frequenz: number): number {
     return Math.clamp(700, 2200, frequenz)
 }
 
-// Läuft in einem Hintergrundprozess (Fiber) und bremst die Animation nicht (genau das, was music.tonePlayable mit
-// PlaybackMode.InBackground tat, ohne die Playable-Klassen einzubinden).
+// Ein einzelner Ton von mindestens 70 ms (Sinuswelle wie bei music.playTone). Er spielt von allein, das
+// Spiel wartet nicht.
 function spieleTon(frequenz: number, dauer: number): void {
     if (KLANGRASTE_LAUTSTAERKEN[klangraste] == 0) return
-    let tonhoehe = hoerbareFrequenz(frequenz)
-    let laenge = Math.max(70, dauer)
-    control.runInParallel(function () { music.playTone(tonhoehe, laenge) })
+    klangAnMixer(0, klangMusterPuffer([frequenz], Math.max(70, dauer), 0))
 }
 
+// Ein paar Töne nacheinander; Frequenz 0 ist eine Pause. Höchstens effektMusterGrenze() Muster gleichzeitig.
 function spieleKlangMuster(noten: number[], dauer: number, luecke: number): void {
-    if (KLANGRASTE_LAUTSTAERKEN[klangraste] == 0 || aktiveKlangMuster >= effektMusterGrenze()) return
-    let wiedergabeNr = klangWiedergabeNr
-    aktiveKlangMuster++
-    control.runInParallel(function () {
-        for (let i = 0; i < noten.length; i++) {
-            if (wiedergabeNr != klangWiedergabeNr) return
-            if (noten[i] > 0) music.playTone(hoerbareFrequenz(noten[i]), Math.max(70, dauer))
-            else pause(Math.max(70, dauer))
-            if (luecke > 0 && i < noten.length - 1) pause(luecke)
-        }
-        if (wiedergabeNr == klangWiedergabeNr) aktiveKlangMuster = Math.max(0, aktiveKlangMuster - 1)
-    })
+    let jetzt = control.millis()
+    for (let i = musterEnden.length - 1; i >= 0; i--)
+        if (musterEnden[i] <= jetzt) musterEnden.removeAt(i)
+    if (KLANGRASTE_LAUTSTAERKEN[klangraste] == 0 || musterEnden.length >= effektMusterGrenze()) return
+    let laenge = Math.max(70, dauer)
+    musterEnden.push(jetzt + noten.length * (laenge + luecke) - luecke)
+    klangAnMixer(0, klangMusterPuffer(noten, laenge, luecke))
+}
+
+// Mixer-Befehle eines Musters: je Ton ein Befehl und, außer nach dem letzten Ton, ein stiller Befehl für die Lücke. Ein
+// Befehl hat 12 Byte: Welle, 0, Anfangsfrequenz, Millisekunden, Lautstärke am Anfang, Lautstärke am Ende, Endfrequenz.
+function klangMusterPuffer(noten: number[], dauer: number, luecke: number): Buffer {
+    let ausgabe = control.createBuffer(12 * (noten.length * 2 - 1))
+    let tonLautstaerke = (255 * music.volume()) >> 6
+    for (let i = 0; i < noten.length * 2 - 1; i++) {
+        let versatz = i * 12
+        let note = i % 2 == 0 ? noten[i >> 1] : 0
+        let frequenz = hoerbareFrequenz(note)
+        let lautstaerke = note > 0 ? tonLautstaerke : 0
+        ausgabe.setNumber(NumberFormat.UInt8LE, versatz, note > 0 ? 3 : 0)
+        ausgabe.setNumber(NumberFormat.UInt16LE, versatz + 2, frequenz)
+        ausgabe.setNumber(NumberFormat.UInt16LE, versatz + 4, i % 2 == 0 ? dauer : Math.max(1, luecke))
+        ausgabe.setNumber(NumberFormat.UInt16LE, versatz + 6, lautstaerke)
+        ausgabe.setNumber(NumberFormat.UInt16LE, versatz + 8, lautstaerke)
+        ausgabe.setNumber(NumberFormat.UInt16LE, versatz + 10, frequenz)
+    }
+    return ausgabe
 }
 
 function spieleGleitton(welle: WaveShape, anfangFrequenz: number, endeFrequenz: number, dauer: number,
     effekt: SoundExpressionEffect): void {
     if (KLANGRASTE_LAUTSTAERKEN[klangraste] == 0) return
-    music.playInstructions(0,
+    klangAnMixer(0,
         gleittonPuffer(welle, anfangFrequenz, endeFrequenz, dauer, effekt, music.volume()))
 }
 
@@ -219,7 +286,7 @@ function spieleIntroMelodie(tempo: number): void {
                 let hz = music.lookupFrequency(notenNummer)
                 let note = control.createBuffer(13)
                 music.addNote(note, 0, ms, 255, 255, 1, hz, lautstaerke, hz)
-                music.playInstructions(zeitPos - jetzt, note.slice(0, 12))
+                klangAnMixer(zeitPos - jetzt, note.slice(0, 12))
             }
             zeitPos += ms
             let restZeit = zeitPos - jetzt

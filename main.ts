@@ -50,6 +50,7 @@ game.onUpdate(function () {
     aktualisiereKlanglandschaft()
     aktualisiereMenueWiederholung()
     aktualisiereAnzeigeDiagnose()
+    aktualisiereSpeichern()
 })
 
 controller.up.onEvent(ControllerButtonEvent.Pressed, function () {
